@@ -496,6 +496,19 @@ arm64 and arm use reverted c flag after subs/cmp instructions:
 
 // ---------- MATCHED LITERAL ----------
 
+// Matched literals have a load dependency while selecting the next
+// probability. Hide normalization behind it without a data-dependent branch.
+.macro LITM_NORM_LSR
+        ldrb    w7, [x15]
+        TEST_HIGH_BYTE_range
+        orr     w7, w7, w5, lsl 8
+        csel    w5, w7, w5, eq
+        lsl     w7, w0, 8
+        csel    w0, w7, w0, eq
+        cinc    x15, x15, eq
+        lsr     w7, w0, #kNumBitModelTotalBits
+.endm
+
 .macro LITM_0 macro
         shl     w9, (1 + 1)
         and     w4, w9, 256 * PMULT
@@ -505,7 +518,7 @@ arm64 and arm use reverted c flag after subs/cmp instructions:
         eor     w10, w4, 256 * PMULT
         PLOAD   w1, x2
         
-        NORM_LSR
+        LITM_NORM_LSR
             sub     w8, w1, kBitModelOffset
         RANGE_IMUL  w1
         COD_RANGE_SUB
@@ -526,7 +539,7 @@ arm64 and arm use reverted c flag after subs/cmp instructions:
             xor     w10, w4
         PLOAD_LSL w1, x2, x3
         
-        NORM_LSR
+        LITM_NORM_LSR
             p2_add  w9, w9
             sub     w8, w1, kBitModelOffset
         RANGE_IMUL  w1
@@ -547,7 +560,7 @@ arm64 and arm use reverted c flag after subs/cmp instructions:
         p2_add  x2, x4
         PLOAD_LSL w1, x2, x3
         
-        NORM_LSR
+        LITM_NORM_LSR
             sub     w8, w1, kBitModelOffset
         RANGE_IMUL  w1
         COD_RANGE_SUB
@@ -1062,8 +1075,47 @@ Lcopy_match:
         
     // pos = dicPos - rep0 + (dicPos < rep0 ? dicBufSize : 0);
         p2_sub_s  x7, x20
-        jae     1f
+        jb      Lwrap_src
 
+        // Copy whole words only from a contiguous source behind the
+        // destination. Distance >= 4 makes each load independent of its
+        // own store. The final word can overlap the preceding word, and
+        // `lsr 56`/`lsr 24` assume little-endian (enforced in `decode_opt`).
+        cmp     x2, 4
+        ccmp    w20, 4, 0, hs
+        b.lo    1f
+        add     x7, x7, x24
+        add     x7, x7, x2
+        neg     x2, x2
+        IsMatchBranch_Pre
+        cmp     x2, -8
+        b.ge    Lcopy4
+        cmp     w20, 8
+        b.lo    Lcopy4
+Lcopy8:
+        ldr     x3, [x7, x2]
+        str     x3, [x14, x2]
+        add     x2, x2, 8
+        cmp     x2, -8
+        b.lt    Lcopy8
+        ldr     x3, [x7, -8]
+        str     x3, [x14, -8]
+        lsr     x3, x3, 56
+        CheckLimits
+        b       Llz_end
+Lcopy4:
+        ldr     w3, [x7, x2]
+        str     w3, [x14, x2]
+        add     x2, x2, 4
+        cmp     x2, -4
+        b.lt    Lcopy4
+        ldr     w3, [x7, -4]
+        str     w3, [x14, -4]
+        lsr     w3, w3, 24
+        CheckLimits
+        b       Llz_end
+
+Lwrap_src:
         cmn     x7, x2
         p2_add  x7, x17
         ja      Lcopy_match_cross
@@ -1487,6 +1539,7 @@ Lfin:
 .purgem BIT_0_R
 .purgem BIT_1_R
 .purgem BIT_2_R
+.purgem LITM_NORM_LSR
 .purgem LITM_0
 .purgem LITM
 .purgem LITM_2

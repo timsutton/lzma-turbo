@@ -29,7 +29,7 @@ use crate::lzma::state::LzmaDec;
 ///
 /// `p` must point to a fully initialised [`AsmLzmaDec`] whose `dic`, `probs`
 /// and `buf` satisfy the decode-loop contract: `p->dicPos <= limit <=
-/// p->dicBufSize`, `p->buf <= bufLimit`, and `LZMA_REQUIRED_INPUT_MAX`
+/// p->dicBufSize`, `p->buf < bufLimit`, and `LZMA_REQUIRED_INPUT_MAX`
 /// readable bytes past `bufLimit`.
 #[unsafe(naked)]
 unsafe extern "C" fn lzma_dec_decode_real_3(
@@ -63,11 +63,11 @@ pub(crate) unsafe fn decode_real(
     //    by `AsmLzmaDec::from_state`. Its `probs` and `dic` pointers borrow
     //    `p` for the duration of the call and nothing else aliases them,
     //    because `p` is a `&mut`.
-    // 2. Input margin. `buf_start <= buf_limit` and the caller guarantees
+    // 2. Input margin. `buf_start < buf_limit` and the caller guarantees
     //    `LZMA_REQUIRED_INPUT_MAX` readable bytes past `buf_limit`, which is
-    //    what lets the loop read ahead without checking; it is the same
-    //    contract the portable loop relies on, stated in the assembly's own
-    //    entry comment.
+    //    what lets the loop read ahead (including `LITM_NORM_LSR`'s
+    //    speculative byte load) without checking. Single-symbol calls
+    //    (`buf_start == buf_limit`) stay on the portable loop.
     // 3. Dictionary. `p.dic_pos <= limit <= p.dic_buf_size`, so `dic + limit`
     //    is one past the end of the dictionary at worst, and every match
     //    distance is checked against `checkDicSize` / `processedPos` inside

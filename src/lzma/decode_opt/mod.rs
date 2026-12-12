@@ -15,7 +15,7 @@
 use crate::lzma::decode::RealResult;
 use crate::lzma::state::LzmaDec;
 
-#[cfg(all(feature = "asm", target_arch = "aarch64"))]
+#[cfg(all(feature = "asm", target_arch = "aarch64", target_endian = "little"))]
 pub(crate) mod aarch64;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
@@ -25,14 +25,23 @@ pub(crate) mod x86_64;
 /// portable one.
 pub(crate) const ENABLED: bool = cfg!(all(
     feature = "asm",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86_64"
+    )
 ));
 
 /// C: `CLzmaDec` in `C/LzmaDec.h`, in the exact layout
 /// `Asm/arm64/LzmaDecOpt.S` and `Asm/x86/LzmaDecOpt.asm` assume. Their
 /// `offset_*` symbols are asserted against this below, as the assembly
 /// asserts `offset_TOTAL_SIZE != 96` against its own copy.
-#[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(all(
+    feature = "asm",
+    any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86_64"
+    )
+))]
 #[repr(C)]
 pub(crate) struct AsmLzmaDec {
     /// C: `CLzmaProps::lc`, at `offset_lc`.
@@ -74,7 +83,13 @@ pub(crate) struct AsmLzmaDec {
     pub(crate) remain_len: u32,
 }
 
-#[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(all(
+    feature = "asm",
+    any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86_64"
+    )
+))]
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(AsmLzmaDec, lc) == 0);
@@ -98,7 +113,13 @@ const _: () = {
     assert!(size_of::<AsmLzmaDec>() == 96);
 };
 
-#[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(all(
+    feature = "asm",
+    any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86_64"
+    )
+))]
 impl AsmLzmaDec {
     /// Copies the parts of the decoder state the loop touches into the
     /// layout it expects.
@@ -160,10 +181,16 @@ pub(crate) unsafe fn decode_real(
     buf_limit: *const u8,
 ) -> RealResult {
     if ENABLED && !p.force_portable {
-        #[cfg(all(feature = "asm", target_arch = "aarch64"))]
-        // SAFETY: forwarded from this function's own contract, which is the
-        // contract the assembly documents at its entry point.
-        return unsafe { aarch64::decode_real(p, limit, buf_start, buf_limit) };
+        #[cfg(all(feature = "asm", target_arch = "aarch64", target_endian = "little"))]
+        // The AArch64 matched-literal loop peeks at the next input byte.
+        // On single-symbol calls (`buf_start == buf_limit`), `try_dummy`
+        // guarantees only the bytes consumed by the symbol, so use the
+        // portable loop without speculative reads.
+        if buf_start < buf_limit {
+            // SAFETY: forwarded from this function's own contract, which is the
+            // contract the assembly documents at its entry point.
+            return unsafe { aarch64::decode_real(p, limit, buf_start, buf_limit) };
+        }
 
         #[cfg(all(feature = "asm", target_arch = "x86_64"))]
         // SAFETY: as above.
